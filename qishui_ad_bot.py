@@ -84,7 +84,11 @@ SWIPE_PROB = 0.08
 NO_COOLDOWN_TARGETS = {"领取成功", "领取奖励", "领取", "我知道了"}
 # ===========================================================
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
 DEBUG_DIR = SCRIPT_DIR / "debug_clicks"
 
 # OCR 常见错字映射
@@ -299,6 +303,23 @@ def save_debug(screen: np.ndarray, target: str, x: int, y: int, text: str, score
     cv2.imwrite(str(path), vis)
 
 
+
+def should_wait_countdown(
+    boxes: list[OcrBox],
+    in_ad: bool,
+    cd: Optional[int],
+    last_cd: Optional[int] = None,
+) -> bool:
+    """仅在广告正常倒计时且未被「继续观看」弹窗暂停或冻结时才进入等待。"""
+    if not in_ad or cd is None or cd < 1:
+        return False
+    if any(text_hit(b.text, "继续观看") for b in boxes):
+        return False
+    if last_cd is not None and cd >= last_cd:
+        return False
+    return True
+
+
 def find_and_click(screen: np.ndarray, boxes: list[OcrBox]) -> Optional[str]:
     sh, sw = screen.shape[:2]
     for target in TARGETS:
@@ -437,6 +458,7 @@ def main() -> None:
 
     miss = 0
     clicks = 0
+    last_cd: Optional[int] = None
     started = time.time()
 
     while True:
@@ -454,21 +476,26 @@ def main() -> None:
                 print("⚡ 识别到直播间顶部特征，立即返回")
                 press_back()
                 miss = 0
+                last_cd = None
                 time.sleep(1.5)
                 continue
 
             in_ad = is_in_ad(boxes)
             cd = parse_countdown_seconds(boxes)
-            if in_ad and cd is not None and cd >= 1:
+            if should_wait_countdown(boxes, in_ad, cd, last_cd):
+                last_cd = cd
                 wait = max(0.3, min(cd - 0.2, 25.0))
                 print(f"⏱ 广告倒计时 {cd}s，等待 {wait:.1f}s 后探查领取奖励")
                 time.sleep(wait)
                 continue
+            if not in_ad or cd is None:
+                last_cd = None
 
             clicked = find_and_click(screen, boxes)
             if clicked:
                 clicks += 1
                 miss = 0
+                last_cd = None
                 if clicked in NO_COOLDOWN_TARGETS:
                     print(f"⚡ 「{clicked}」已点，立即继续识别")
                     continue
