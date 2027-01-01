@@ -71,7 +71,11 @@ COUNTDOWN_PAT = re.compile(
     r"(秒后|后再|再看|再闯|后可|后领|后得|后获得|试看|完整观看|观看完整)"
 )
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
 DEBUG_DIR = SCRIPT_DIR / "debug_clicks"
 # =========================================================
 
@@ -394,6 +398,23 @@ def filter_focus(boxes: list[OcrBox], sw: int, sh: int) -> list[OcrBox]:
                 if not b.matched:
                     b.matched = target
     return [b for b in boxes if b.matched or is_focus_text(b.text)]
+
+
+
+def should_wait_countdown(
+    boxes: list[OcrBox],
+    in_ad: bool,
+    cd: Optional[int],
+    last_cd: Optional[int] = None,
+) -> bool:
+    """仅在广告正常倒计时且未被「继续观看」弹窗暂停或冻结时才进入等待。"""
+    if not in_ad or cd is None or cd < 1:
+        return False
+    if any(text_hit(b.text, "继续观看") for b in boxes):
+        return False
+    if last_cd is not None and cd >= last_cd:
+        return False
+    return True
 
 
 def pick_click(boxes: list[OcrBox], sw: int, sh: int) -> Optional[tuple[str, OcrBox, float]]:
@@ -889,20 +910,25 @@ class App(tk.Tk):
                     self.msg_q.put(("log", "识别到直播间顶部特征，立即返回", "warn"))
                     press_back()
                     miss = 0
+                    last_cd = None
                     time.sleep(1.2)
                     continue
 
                 in_ad = is_in_ad(boxes)
                 cd = parse_countdown_seconds(boxes)
-                if in_ad and cd is not None and cd >= 1:
+                if should_wait_countdown(boxes, in_ad, cd, last_cd):
+                    last_cd = cd
                     # 按倒计时休眠，结束后立刻探查「领取奖励」
                     wait = max(0.3, min(cd - 0.2, 25.0))
                     self.msg_q.put(("log", f"广告倒计时 {cd}s，等待 {wait:.1f}s 后探查领取奖励", "info"))
                     time.sleep(wait)
                     continue
+                if not in_ad or cd is None:
+                    last_cd = None
 
                 picked = pick_click(boxes, sw, sh)
                 if picked:
+                    last_cd = None
                     target, box, score = picked
                     fx, fy = int(box.cx), int(box.cy)
                     # 影像帧坐标 → 真机坐标（帧分辨率可能被缩放）
